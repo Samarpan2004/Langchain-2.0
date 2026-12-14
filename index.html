@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DocChat V5.0</title>
+<style>
+:root{--bg:#0d1117;--panel:#161b22;--line:#30363d;--text:#e6edf3;--mute:#8b949e;--acc:#58a6ff;--ok:#3fb950;--bad:#f85149}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--bg);color:var(--text);display:grid;grid-template-columns:320px 1fr;height:100vh}
+aside{border-right:1px solid var(--line);padding:16px;overflow:auto;background:var(--panel)}
+main{display:flex;flex-direction:column;min-width:0}
+h1{font-size:16px;margin:0 0 12px;color:var(--acc)}
+h2{font-size:12px;text-transform:uppercase;color:var(--mute);margin:18px 0 8px}
+select,input,button{font:inherit;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:6px 8px}
+button{cursor:pointer;background:#21262d}button:hover{border-color:var(--acc)}
+.doc{border:1px solid var(--line);border-radius:6px;padding:8px;margin-bottom:8px}
+.doc label{display:flex;gap:6px;align-items:center}
+.status{font-size:12px}.queued,.processing{color:#d29922}.completed{color:var(--ok)}.failed{color:var(--bad)}
+#log{flex:1;overflow:auto;padding:16px}
+.msg{max-width:860px;margin:0 0 16px}.user{color:var(--acc)}
+.bubble{white-space:pre-wrap;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+.cites{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.cite{border:1px solid var(--line);border-radius:6px;padding:4px 8px;cursor:pointer;font-size:12px;background:#21262d}
+.cite:hover{border-color:var(--acc)}
+form{display:flex;gap:8px;padding:12px;border-top:1px solid var(--line)}
+form input{flex:1}
+#viewer{position:fixed;inset:5% 8%;background:var(--panel);border:1px solid var(--acc);border-radius:10px;display:none;flex-direction:column;z-index:9}
+#viewer header{display:flex;justify-content:space-between;padding:8px 12px;border-bottom:1px solid var(--line)}
+#viewer iframe{flex:1;border:0;background:#fff}
+#quote{padding:8px 12px;border-top:1px solid var(--line);color:var(--mute);max-height:90px;overflow:auto;font-size:12px}
+mark{background:#9e6a03;color:#fff}
+</style>
+</head>
+<body>
+<aside>
+  <h1>DocChat V5.0</h1>
+  <h2>Upload PDF</h2>
+  <input type="file" id="file" accept="application/pdf"><br><br>
+  <select id="strategy"><option>recursive</option><option>fixed</option><option>semantic</option></select>
+  <button id="up">Upload</button>
+  <h2>Documents</h2>
+  <div id="docs"></div>
+  <h2>Filters</h2>
+  <label>Pages <input id="pf" size="3" placeholder="from"> – <input id="pt" size="3" placeholder="to"></label><br><br>
+  <label>Top K <input id="k" size="3" value="5"></label>
+</aside>
+<main>
+  <div id="log"></div>
+  <form id="form"><input id="q" placeholder="Ask about your documents…" autocomplete="off"><button>Send</button></form>
+</main>
+<div id="viewer"><header><span id="vt"></span><button onclick="viewer.style.display='none'">Close</button></header><iframe id="frame"></iframe><div id="quote"></div></div>
+<script>
+const $ = id => document.getElementById(id);
+const viewer = $('viewer');
+let docs = [];
+
+async function loadDocs() {
+  docs = await (await fetch('/api/documents')).json();
+  const selected = new Set([...document.querySelectorAll('.pick:checked')].map(x => +x.value));
+  $('docs').innerHTML = docs.map(d => `
+    <div class="doc"><label><input type="checkbox" class="pick" value="${d.id}" ${selected.has(d.id) ? 'checked' : ''}> ${esc(d.filename)}</label>
+    <div class="status ${d.status}">${d.status} · ${d.strategy}${d.chunk_count ? ' · ' + d.chunk_count + ' chunks' : ''}${d.error ? '<br>' + esc(d.error) : ''}</div></div>`).join('');
+}
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+$('up').onclick = async () => {
+  const f = $('file').files[0]; if (!f) return;
+  const fd = new FormData(); fd.append('file', f); fd.append('strategy', $('strategy').value);
+  const r = await fetch('/api/documents', {method: 'POST', body: fd});
+  if (!r.ok) alert((await r.json()).detail);
+  loadDocs();
+};
+setInterval(loadDocs, 2000); loadDocs();
+
+function add(role, text) {
+  const d = document.createElement('div'); d.className = 'msg';
+  d.innerHTML = `<div class="${role}">${role === 'user' ? 'You' : 'DocChat'}</div><div class="bubble"></div><div class="cites"></div>`;
+  d.querySelector('.bubble').textContent = text; $('log').appendChild(d); $('log').scrollTop = 1e9; return d;
+}
+
+function openCite(c) {
+  const word = encodeURIComponent(c.quoted_text.split(/\s+/).slice(0, 6).join(' '));
+  $('vt').textContent = `${c.filename} — page ${c.page}`;
+  $('frame').src = `/api/documents/${c.document_id}/file#page=${c.page}&search=${word}`;
+  $('quote').innerHTML = `<mark>${esc(c.quoted_text)}</mark>`;
+  viewer.style.display = 'flex';
+}
+
+$('form').onsubmit = async e => {
+  e.preventDefault();
+  const question = $('q').value.trim(); if (!question) return; $('q').value = '';
+  add('user', question);
+  const out = add('bot', ''); const bubble = out.querySelector('.bubble');
+  const ids = [...document.querySelectorAll('.pick:checked')].map(x => +x.value);
+  const body = {question, strategy: $('strategy').value, top_k: +$('k').value || 5,
+    document_ids: ids.length ? ids : null,
+    page_from: +$('pf').value || null, page_to: +$('pt').value || null};
+  const res = await fetch('/api/chat', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  const reader = res.body.getReader(); const dec = new TextDecoder(); let buf = '';
+  while (true) {
+    const {value, done} = await reader.read(); if (done) break;
+    buf += dec.decode(value, {stream: true});
+    let i; while ((i = buf.indexOf('\n\n')) >= 0) {
+      const block = buf.slice(0, i); buf = buf.slice(i + 2);
+      const ev = /event: (.*)/.exec(block)?.[1]; const data = JSON.parse(/data: (.*)/s.exec(block)?.[1] || '{}');
+      if (ev === 'token') bubble.textContent += data.text;
+      if (ev === 'error') bubble.textContent += '\n[error] ' + data.message;
+      if (ev === 'citations') {
+        const box = out.querySelector('.cites');
+        if (!data.citations.length) box.innerHTML = '<span class="status">No cited sources</span>';
+        data.citations.forEach(c => { const b = document.createElement('span'); b.className = 'cite';
+          b.textContent = `[${c.n}] ${c.filename} · p.${c.page}`; b.onclick = () => openCite(c); box.appendChild(b); });
+      }
+      $('log').scrollTop = 1e9;
+    }
+  }
+};
+</script>
+</body>
+</html>

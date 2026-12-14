@@ -1,0 +1,8 @@
+# pip install -qU langchain "langchain[openai]"
+# pip install -qU langchain "langchain[google-genai]"
+# pip install -qU langchain "langchain[anthropic]"
+# pip install -qU langchain langchain-openrouter
+# pip install -qU langchain langchain-fireworks
+# pip install -qU langchain langchain-baseten
+# pip install -qU langchain langchain-ollama
+# pip install -qU langchain "langchain[openai]"
